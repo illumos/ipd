@@ -27,8 +27,8 @@ illumos issue <<illumos-13795,13795>>.
 This IPD proposes that illumos and OpenZFS make the same change: read both
 forms of the MAC, and add a pool property, `projectmac`, that chooses the form
 that is written.  Pools can then move between illumos and OpenZFS in either
-direction, and every dataset a pool has when it moves stays mountable by all
-releases of the platform that created it.  No pool feature is needed.
+direction, and every filesystem a pool has when it moves stays mountable by
+all releases of the platform that created it.  No pool feature is needed.
 
 The change is the same on both platforms, with the same rules, property
 names and values; only the default form differs.  This IPD describes both,
@@ -175,10 +175,23 @@ OpenZFS.
 * Setting `on` or `off` converts every filesystem whose key is loaded and whose
   local MAC is in the other form: `zpool set` dirties each one and waits for
   the next txg sync, which writes it in the new form.  Other filesystems are
-  converted by their first write after their key is loaded.  Snapshots are
-  never rewritten.
+  converted by their first write after their key is loaded.
+* Snapshots are never rewritten, so each keeps the form it was taken with, and
+  so do clones of it and filesystems rolled back to it until they are
+  written.  After `zpool set`, older releases of the other platform fail with
+  EIO to mount snapshots taken before it, or to send them without `-w`.  The
+  `projectmac` dataset property shows each snapshot's form.
+* `zpool set` succeeds even if some filesystems aren't converted.  A
+  filesystem that fails authentication can't be mounted or written, so it is
+  left as it is; the failure is reported as for a failed mount.
+  `zfs get -r -t filesystem projectmac` shows the form of each filesystem, or
+  `-` if it isn't encrypted or its key isn't loaded.
 * Older releases ignore pool properties they don't know, so they import the
   pool and keep writing their own form.
+* Both platforms store the property as an 8-byte integer named `projectmac`
+  in the pool properties object (`pool_props`): `mixed` is 0, `on` is 1 and
+  `off` is 2.  A pool with no entry, or with any other value, is treated as
+  `mixed`.
 
 For example, to move a pool from illumos to OpenZFS and back to an older
 illumos, nothing needs to be done if the pool was created with this change.
@@ -220,9 +233,11 @@ This change depends on two others, which are separate illumos issues:
   OpenZFS raw-received, and panics DEBUG kernels on such receives itself.
 * <<illumos-18635,18635>> fixes `spa_ld_get_props()`, which uses an
   uninitialized `autoreplace` when a pool has pool properties but no
-  `autoreplace` property.  Every new pool now has a pool property, so without
-  this fix, importing one could turn on `autoreplace`.  This is a port of
-  OpenZFS <<openzfs-da27b8bc7f,da27b8bc7f>>.
+  `autoreplace` property.  This is a port of OpenZFS
+  <<openzfs-da27b8bc7f,da27b8bc7f>>.  Every new pool now has a pool property,
+  so this change also writes `autoreplace` when it creates a pool's
+  properties.  Releases without this fix, illumos before 18635 and OpenZFS 0.8
+  to 2.1.0, then read it rather than uninitialized memory.
 
 OpenZFS's `zdb -d` also reports each encrypted dataset's form.  illumos's zdb
 can't load keys (it has no `-K`), so that will wait until `-K` is ported.
@@ -329,8 +344,7 @@ The same change is proposed to OpenZFS
 (<<openzfs-19725,openzfs/zfs#19725>>), with the same rules, property names
 and values.  Only the platform default differs.
 
-. Integrate <<illumos-18635,18635>> (Gerrit 5190) and
-  <<illumos-18582,18582>> (Gerrit 5136).
+. Integrate <<illumos-18635,18635>> and <<illumos-18582,18582>> (done).
 . Agree on this IPD here, and on the matching OpenZFS pull request.
 . Integrate <<illumos-13795,13795>> (Gerrit 5203), around the same time as the OpenZFS
   change, so that the two can't diverge.

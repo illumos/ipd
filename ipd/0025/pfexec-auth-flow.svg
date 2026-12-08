@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="930" viewBox="0 0 900 930" role="img" aria-labelledby="t d">
+  <title id="t">Authenticated pfexec flow</title>
+  <desc id="d">Sequence of calls between the calling process, the kernel, pfexecd and pfauth when a process with PRIV_PFEXEC set calls exec(2), with and without authentication.</desc>
+  <defs>
+    <marker id="call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f2937"/>
+    </marker>
+    <marker id="reply" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10" fill="none" stroke="#1f2937" stroke-width="1.5"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; fill: #1f2937; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+      .head { font-size: 14px; font-weight: 600; }
+      .sub { font-size: 11.5px; fill: #4b5563; }
+      .guard { font-size: 12px; font-style: italic; fill: #374151; }
+      .tag { font-size: 11px; font-weight: 700; fill: #374151; }
+      .life { stroke: #9ca3af; stroke-width: 1.2; stroke-dasharray: 5 4; }
+      .msg { stroke: #1f2937; stroke-width: 1.5; fill: none; }
+      .ret { stroke: #1f2937; stroke-width: 1.5; fill: none; stroke-dasharray: 6 4; }
+      .act { fill: #e5e7eb; stroke: #6b7280; stroke-width: 1; }
+      .note { fill: #fffbeb; stroke: #d97706; stroke-width: 1; }
+      .bad { fill: #fef2f2; stroke: #dc2626; stroke-width: 1; }
+      .good { fill: #f0fdf4; stroke: #16a34a; stroke-width: 1; }
+      .frame { fill: none; stroke: #6b7280; stroke-width: 1.2; }
+      .split { stroke: #6b7280; stroke-width: 1.2; stroke-dasharray: 4 3; }
+    </style>
+  </defs>
+
+  <rect width="900" height="930" fill="#ffffff"/>
+
+  <!-- User and kernel space -->
+  <rect x="232" y="16" width="196" height="898" rx="6" fill="#eff6ff"/>
+  <text x="330" y="906" text-anchor="middle" class="sub">kernel</text>
+  <text x="110" y="906" text-anchor="middle" class="sub">user space</text>
+  <text x="685" y="906" text-anchor="middle" class="sub">user space</text>
+
+  <!-- Participants -->
+  <rect x="20" y="24" width="180" height="48" rx="6" fill="#f9fafb" stroke="#374151"/>
+  <text x="110" y="45" text-anchor="middle" class="head">Calling process</text>
+  <text x="110" y="62" text-anchor="middle" class="sub">pfexec(1) or a profile shell</text>
+
+  <rect x="250" y="24" width="160" height="48" rx="6" fill="#ffffff" stroke="#1d4ed8"/>
+  <text x="330" y="45" text-anchor="middle" class="head">Kernel</text>
+  <text x="330" y="62" text-anchor="middle" class="sub">exec(2)</text>
+
+  <rect x="500" y="24" width="160" height="48" rx="6" fill="#f9fafb" stroke="#374151"/>
+  <text x="580" y="45" text-anchor="middle" class="head">pfexecd</text>
+  <text x="580" y="62" text-anchor="middle" class="sub">door server</text>
+
+  <rect x="720" y="24" width="150" height="48" rx="6" fill="#f9fafb" stroke="#374151"/>
+  <text x="795" y="45" text-anchor="middle" class="head">pfauth</text>
+  <text x="795" y="62" text-anchor="middle" class="sub">helper, own session</text>
+
+  <!-- Lifelines -->
+  <line x1="110" y1="72" x2="110" y2="890" class="life"/>
+  <line x1="330" y1="72" x2="330" y2="890" class="life"/>
+  <line x1="580" y1="72" x2="580" y2="890" class="life"/>
+  <line x1="795" y1="72" x2="795" y2="890" class="life"/>
+
+  <!-- Caller is blocked in exec(2) throughout -->
+  <rect x="104" y="112" width="12" height="760" class="act"/>
+  <text x="94" y="492" text-anchor="middle" class="sub" transform="rotate(-90 94 492)">blocked in exec(2) throughout</text>
+
+  <!-- 1. exec -->
+  <line x1="116" y1="112" x2="324" y2="112" class="msg" marker-end="url(#call)"/>
+  <text x="220" y="98" text-anchor="middle" class="mono">execve(cmd)</text>
+  <text x="220" y="128" text-anchor="middle" class="sub">PRIV_PFEXEC set</text>
+
+  <!-- 2. upcall -->
+  <line x1="330" y1="156" x2="574" y2="156" class="msg" marker-end="url(#call)"/>
+  <text x="452" y="148" text-anchor="middle">upcall: command, credentials</text>
+
+  <!-- 3. lookup -->
+  <rect x="490" y="172" width="180" height="50" rx="4" class="note"/>
+  <text x="580" y="192" text-anchor="middle" class="mono">getexecuser()</text>
+  <text x="580" y="210" text-anchor="middle" class="sub">authenticated profiles first</text>
+
+  <!-- Outer alt -->
+  <rect x="240" y="238" width="640" height="610" class="frame"/>
+  <path d="M240,238 h40 v14 l-8,8 h-32 z" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.2"/>
+  <text x="252" y="254" class="tag">alt</text>
+  <text x="292" y="254" class="guard">[no authenticated profile matches, or PRIV_PFEXEC_AUTH already set]</text>
+
+  <line x1="574" y1="286" x2="336" y2="286" class="ret" marker-end="url(#reply)"/>
+  <text x="455" y="278" text-anchor="middle">reply: attribute overrides</text>
+  <rect x="250" y="298" width="160" height="34" rx="4" class="good"/>
+  <text x="330" y="319" text-anchor="middle" class="sub">apply overrides, continue</text>
+
+  <line x1="240" y1="348" x2="880" y2="348" class="split"/>
+  <text x="252" y="366" class="guard">[an authenticated profile matches]</text>
+
+  <line x1="574" y1="392" x2="336" y2="392" class="ret" marker-end="url(#reply)"/>
+  <text x="455" y="384" text-anchor="middle">reply: authentication required</text>
+
+  <line x1="330" y1="428" x2="574" y2="428" class="msg" marker-end="url(#call)"/>
+  <text x="452" y="420" text-anchor="middle">repeat upcall + terminal descriptor</text>
+  <text x="452" y="444" text-anchor="middle" class="sub">no controlling terminal: unauthenticated profiles only</text>
+
+  <!-- pfexecd runs pfauth -->
+  <line x1="580" y1="476" x2="789" y2="476" class="msg" marker-end="url(#call)"/>
+  <text x="687" y="468" text-anchor="middle">run, passing the terminal</text>
+  <rect x="789" y="472" width="12" height="122" class="act"/>
+  <rect x="712" y="484" width="166" height="98" rx="4" class="note"/>
+  <text x="724" y="504" class="mono">setsid()</text>
+  <text x="724" y="522" class="mono">ioctl(TIOCGRAFT)</text>
+  <text x="724" y="540" class="mono">pam_authenticate()</text>
+  <text x="724" y="558" class="sub">write audit record</text>
+  <text x="724" y="574" class="sub">exit with the result</text>
+  <line x1="789" y1="606" x2="586" y2="606" class="ret" marker-end="url(#reply)"/>
+  <text x="687" y="598" text-anchor="middle">exit status</text>
+
+  <!-- Inner alt -->
+  <rect x="248" y="622" width="624" height="216" class="frame"/>
+  <path d="M248,622 h40 v14 l-8,8 h-32 z" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.2"/>
+  <text x="260" y="638" class="tag">alt</text>
+  <text x="300" y="638" class="guard">[authenticated]</text>
+
+  <line x1="574" y1="664" x2="336" y2="664" class="ret" marker-end="url(#reply)"/>
+  <text x="455" y="656" text-anchor="middle">reply: overrides from all profiles,</text>
+  <text x="455" y="678" text-anchor="middle" class="sub">set PRIV_PFEXEC_AUTH</text>
+  <rect x="250" y="690" width="160" height="42" rx="4" class="good"/>
+  <text x="330" y="707" text-anchor="middle" class="sub">set PRIV_PFEXEC_AUTH,</text>
+  <text x="330" y="723" text-anchor="middle" class="sub">apply overrides, continue</text>
+
+  <line x1="248" y1="748" x2="872" y2="748" class="split"/>
+  <text x="300" y="766" class="guard">[failed]</text>
+
+  <line x1="574" y1="786" x2="336" y2="786" class="ret" marker-end="url(#reply)"/>
+  <text x="455" y="778" text-anchor="middle">reply: deny</text>
+  <rect x="250" y="798" width="160" height="30" rx="4" class="bad"/>
+  <text x="330" y="817" text-anchor="middle" class="sub">exec(2) fails, EACCES</text>
+
+  <!-- Outcome back to the caller -->
+  <line x1="324" y1="872" x2="122" y2="872" class="ret" marker-end="url(#reply)"/>
+  <text x="220" y="864" text-anchor="middle" class="sub">new image runs, environment intact,</text>
+  <text x="220" y="888" text-anchor="middle" class="sub">or exec(2) returns the error</text>
+</svg>

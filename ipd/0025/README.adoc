@@ -13,7 +13,7 @@ endif::[]
 :state: draft
 :revremark: State: {state}
 :authors: Andy Fiddaman <illumos@fiddaman.net>
-:sponsor:
+:sponsor: Robert Mustacchi <rm@fingolfin.org>
 
 = IPD 25 Authenticated pfexec
 {authors}
@@ -146,48 +146,7 @@ be exposed to a privileged component and will be passed unchanged to the
 final target, subject to the usual pfexec scrubbing rules.
 
 
-[source]
-----
-     Userspace              |                  Kernel
-     ---------              |                  ------
-                            |
-+-----------------------+   |
-| pfexec                |   |
-|  setpflag(PRIV_PFEXEC)|   |
-|  call exec(2)         +--------------------> exec()
-+-----------------------+   |                    |
-                            |                    v
-+-----------------------+   |             upcall to pfexecd
-| pfexecd               <------------------------+
-|                       |   |
-|  getexecuser()        |   |
-|  auth required?       |   |
-|   NO: reply with      +--------------------> apply attributes(1)
-|       attributes      |   |                  (privs/auths/IDs)
-|   YES: request the    |   |                    |
-|       terminal        <---------- repeat upcall with ctty fd
-|                       |   |                    |
-|   fork pfauth ---+    |   |                    |
-+------------------|----+   |                    |
-                   v        |                    |
-+-----------------------+   |                    |
-| pfauth                |   |                    |
-|  setsid()             |   |                    |
-|  ioctl(TIOCGRAFT)     |   |                    |
-|  authenticate (PAM)   |   |                    |
-|  audit, exit status   |   |                    |
-+-----------+-----------+   |                    |
-            |               |                    |
-   pfexecd replies:         |                    v
-   allowed + attributes(1)  |             continue exec of the
-   + set PRIV_PFEXEC_AUTH,  |             original command, with
-   or denied                |             the caller's environment
-----
-
-1. When replying after a successful authentication, pfexecd will include the
-   authenticated profiles when checking for additional Authorisations and
-   exec attributes to assign, and the kernel will record the authentication
-   by setting the `PRIV_PFEXEC_AUTH` flag in the new process credentials.
+image::pfexec-auth-flow.svg[alt="Sequence of calls between the calling process, the kernel, pfexecd and pfauth during an exec(2) by a process with PRIV_PFEXEC set, with and without authentication"]
 
 === Lifetime of the PRIV_PFEXEC_AUTH flag
 
@@ -387,13 +346,12 @@ Service Management (auth helper):solaris:cmd:::/usr/sbin/svcadm:
 Service Management (auth helper):solaris:cmd:::/usr/sbin/svccfg:
 ----
 
-Since profile lookup stops at the first entry matching a command, the
-attribute-less entries in a helper profile can mask an entry for the same
+IMPORTANT: Since profile lookup stops at the first entry matching a command,
+the attribute-less entries in a helper profile can mask an entry for the same
 command in a profile appearing later in a user's ordered profile list. A
-locally defined profile which assigns attributes to one of the helper
-commands must therefore be placed before any stock profile which includes
-a helper. This will be documented in user_attr(5) and in the prof_attr data
-file.
+locally defined profile which assigns attributes to one of the helper commands
+must therefore be placed before any stock profile which includes a helper. This
+will be documented in user_attr(5) and in the prof_attr data file.
 
 === getent(8)
 

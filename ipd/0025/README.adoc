@@ -148,6 +148,36 @@ final target, subject to the usual pfexec scrubbing rules.
 
 image::pfexec-auth-flow.svg[alt="Sequence of calls between the calling process, the kernel, pfexecd and pfauth during an exec(2) by a process with PRIV_PFEXEC set, with and without authentication"]
 
+=== `pfauth` environment
+
+`pfauth` will be started by `pfexecd`, rather than by the process being
+authenticated, so by default it will inherit nothing from that process. The
+only things derived from the caller will be:
+
+- the controlling terminal, opened by the kernel as an open of `/dev/tty` by
+  the caller would be, and placed on the helper's standard input, output and
+  error. All other descriptors will be closed. The terminal's own state, such
+  as its modes and window size, is under the user's control, and `pfauth` will
+  save and restore the modes around the conversation.
+- the user name, which `pfexecd` derives from the caller's real UID.
+- the name of the matching authenticated profile, used in the prompt and the
+  audit record, which `pfexecd` gets from the profile database.
+- the caller's process ID, which `pfauth` will use to notice if the caller
+  goes away, and to obtain the caller's audit context from the kernel for the
+  audit record.
+
+The terminal name passed to PAM as `PAM_TTY` will be resolved by `pfauth`
+from the terminal itself.
+
+Everything else will come from `pfexecd`: the environment, the current
+directory, the umask, resource limits, signal dispositions and mask,
+credentials and privileges, project and task. The helper will run in a new
+session of its own, and in a process contract of its own, so that a failure in
+the helper, such as a crash in a PAM module, is not seen by SMF as a failure of
+the `pfexecd` service. The locale will be the C locale, since the caller's
+locale settings are part of its environment, so PAM prompts will not be
+translated.
+
 === Lifetime of the PRIV_PFEXEC_AUTH flag
 
 The `PRIV_PFEXEC_AUTH` flag will record that the process's real user has

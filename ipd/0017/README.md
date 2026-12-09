@@ -73,24 +73,28 @@ this way. Each `directory` entry will have the following fields:
 | user | no | `method_credential.user` | user to own the directory |
 | group | no | `method_credential.group` | group to own the directory |
 | mode | no | 0770 | Permissions for the directory, as an octal string |
-| env | no | "" | Environment variable to export `path` in |
+| env | no | none | Environment variable to export `path` in |
 | empty | no | false | Ensure the target directory is empty on start up |
 
 The `mode` is an octal string, and allows the set-uid, set-gid, and
 sticky bits to be specified along with the desired mode. The `env` value
-must not contain `=` and must not use the reserved `SMF_` prefix. Both
-are validated when the manifest is imported. When the method context uses
-an RBAC profile rather than a credential, the user and group resolved
-from the profile are used for the uid and gid by default, and when no
-method context exists the init defaults of `root`/`root` apply, matching
-the start method.
+must not be empty, must not contain `=` and must not use the reserved
+`SMF_` prefix. These are validated when the manifest is imported and
+again when the entry is processed. When the method context uses
+an RBAC profile rather than a credential, the uid and gid from the
+matching profile entry are used by default. A profile entry which doesn't
+include a uid leaves the method running as `root`, and so `root` will be
+used. When no method context exists the init defaults of `root`/`root`
+apply, matching the start method.
 
 Semantically, this operation will only occur when a service transitions
 to being **online**. Generally, that means before a `start` method is
 invoked by `svc.startd`. However, if we had support for other types of
 services and restarters such as a periodic one (like exists in Solaris
 for cron-like activity), then that restarter would also theoretically be
-able to honor this and make sure that they existed.
+able to honor this and make sure that they existed. Initially only
+`svc.startd` will process managed paths. Delegated restarters such as
+`inetd` will ignore them. See Future Work.
 
 The entries are read from the instance's running snapshot, so changes
 take effect on the next start after a `refresh`, in the same way as
@@ -121,7 +125,12 @@ each entry in `managed_paths`:
 directories leading up to it. `path` is subject to the standard SMF
 token expansion (`%r`, `%s`, `%i`, `%f`, properties, and escaping). This
 allows for folks to embed the instance and service name into it, or a
-property, much like is done for the start method.
+property, much like is done for the start method. The expanded path
+must be absolute and must not contain `.`, `..` or empty components. A
+token that can't be expanded, or a property token that expands to an
+empty string and would end up leaving an empty component (e.g.
+`/var/%{config/dir}` becoming `/var/`), will be treated as a configuration
+error and nothing will be done to the path.
 
 2. For any intermediate directory that does not exist, the system will
 create it such that it is owned by the user `root`, the group `root`,
@@ -137,12 +146,16 @@ applies to the start method. Similarly, it will set the permissions on
 the directory to `mode`. An important consideration here is what happens
 if this directory already exists. In that case, the system will still
 change the permissions and ownership.  See the Design Considerations
-section for more on this choice of behavior.
+section for more on this choice of behavior. Whenever this changes the
+ownership or permissions of a directory that already existed, the old
+and new values will be recorded in both the service's log and the
+restarter's log.
 
-4. If `env` value set to a non-empty string, then the resulting path
-that was created will end up set in the environment variable specified.
-The empty string `""` is a synonym for not adding this to the
-environment. When the environment variable already exists, then the
+4. If `env` is set, then the resulting path
+that was created will end up set in the environment variable specified,
+for every method of the service and not only the start method, so that
+a stop or refresh method can find the same directory. An empty `env`
+value will be rejected. When the environment variable already exists, then the
 system will create a new value by appending the generated value,
 separated by a `:`. This allows directories to be added to the PATH, or
 allow multiple directories to be added to the same service-specific
@@ -157,6 +170,15 @@ removed, but if something is added by some other entity while cleaning,
 then it is not guaranteed to be removed. During this process, symlinks
 will explicitly not be followed. Please see the Design Considerations
 section for more discussion on the rationale for this.
+
+Any failure while processing an entry will be logged to the service's
+log and will place the instance in maintenance without running the
+start method. Directories will be created, modified and emptied before
+every run of the start method, including automatic restarts. Nothing
+will be done at refresh or stop, and nothing will ever be removed when a
+service stops or is deleted. The work will be done by `svc.startd`
+itself before the method is forked, so it will not be subject to the
+method's timeout.
 
 ### Ordering
 
@@ -178,6 +200,159 @@ be that as described by the `environment` section of the Method Context
 (see [`smf_method(7)`](https://illumos.org/man/7/smf_method)). This means
 that when checking if an environment variable exists for appending, then
 anything described there such as `PATH` will already exist.
+
+### Repository Representation
+
+Each service or instance with managed paths will have a single property group
+named `managed_paths` of type `framework`. Each `directory` will be created as
+a set of numbered properties with the same index, `path_0`, and optionally
+`user_0`, `group_0`, `mode_0`, `env_0` and `empty_0` for the first entry, then
+`path_1` for the next, etc.. Indices will start at zero and be contiguous, and
+the property group won't hold anything else. `svc.startd` will refuse to start
+an instance whose group does not meet those rules. That way if there is a
+gap left by an administrator deleting a property, we get an explicit
+failure. Multiple `managed_paths` blocks will be concatenated at import.
+
+As mentioned, the group type will be `framework`, so modifying it will
+require the `solaris.smf.modify.framework` authorization. Any property
+groups called `managed_paths` which have a different type will be ignored
+so that managed path entries can only be created by holders of this
+authorisation. This is the same authorisation which already allows changing
+a service's method context, so there is no new exposure here.
+
+The existing per-property merge logic in `svccfg` doesn't know anything
+about groups of properties tied together by an index so we need to deal
+with this somehow. If we just continued to merge one property at a time
+we could end up with `path_0` being wrongly paired with an `empty_0` from
+a different entry in a newer manifest. To prevent that from occurring,
+`svccfg` will always treat this `managed_paths` group as a single unit.
+That means that applying a profile that contains `managed_paths` will
+replace the whole group at that level, and that importing a new version of
+a manifest will replace the whole group if it is hasn't changed since the
+last import. If it has been modified, it will be left alone and a conflict
+will be reported.
+
+#### Alternatives Considered
+
+One property group per directory, with a name derived from the path,
+was suggested in the discussion of the first draft. The attraction of that
+is that an instance could override a service level entry, and we wouldn't
+have to do anything to the existing upgrade and profile logic. It wasn't
+chosen because property groups are unordered and order matters for nested
+directories and so on.
+
+A single multi-valued property, as used for the method environment,
+would keep order but needs a fairly complex representation of all of
+the attributes into one string.
+
+Evaluating `$VAR` references in the method environment, as an alternative
+to appending with `:`, was also suggested. It's more flexible, because a
+directory could be placed at the start of `PATH`, but it isn't upgrade safe
+since the meaning of any existing environment value that contains a `$`
+could change.
+
+## Examples
+
+The following show how existing services would use the facility. Each
+"before" is quoted from the tree named.
+
+### nginx (OmniOS extra)
+
+The start method is only there to create a temporary directory.
+
+```
+[ -d /tmp/.nginx ] || mkdir /tmp/.nginx
+chmod 700 /tmp/.nginx
+exec ${NGINX} -c ${CONF_FILE} 2>&1
+```
+
+With managed paths the directory would move out of `/tmp`, be emptied on
+each start and be owned by the start method's credential (`nginx`), with no
+`user` or `group` needed on the entry.
+
+```
+<managed_paths>
+	<directory path='/var/run/nginx' mode='0700' empty='true' />
+</managed_paths>
+```
+
+The method script would then contain nothing but the `exec`.
+
+### zrepl (OmniOS extra)
+
+```
+mkdir -p /var/run/zrepl/stdinserver
+chmod 700 /var/run/zrepl /var/run/zrepl/stdinserver
+/opt/ooce/zrepl/bin/zrepl --config "$2" daemon &
+```
+
+Both levels need mode `0700`, so both would be listed, parent first. If
+we only had the second directory then the parent would be created if
+missing with mode `0755`.
+
+```
+<managed_paths>
+	<directory path='/var/run/zrepl' mode='0700' />
+	<directory path='/var/run/zrepl/stdinserver' mode='0700' />
+</managed_paths>
+```
+
+### rpcbind and ilbd (illumos-gate)
+
+Both daemons start as `root` and create `/var/run/daemon` in C before
+dropping privileges. From `usr/src/cmd/rpcbind/rpcbind.c`:
+
+```
+if (mkdir(daemon_dir, DAEMON_DIR_MODE) == 0 || errno == EEXIST) {
+	chmod(daemon_dir, DAEMON_DIR_MODE);
+	chown(daemon_dir, DAEMON_UID, DAEMON_GID);
+}
+```
+
+The comment above the same code in `ilbd_main.c` says that this is the
+reason `ilbd` starts as `root`. Each manifest would instead carry:
+
+```
+<managed_paths>
+	<directory path='/var/run/daemon' user='daemon' group='daemon'
+	    mode='0755' />
+</managed_paths>
+```
+
+`rpcbind` could then drop `file_chown`, `file_chown_self` and `file_owner`
+from its method privileges. The directory is shared between services, so
+`empty` would not be appropriate here.
+
+### varpd (illumos-gate)
+
+`usr/src/cmd/varpd/varpd.c` creates `/var/run/varpd` with mode `0700` and
+changes its ownership to `netadm`. The manifest has no method credential.
+
+```
+<managed_paths>
+	<directory path='/var/run/varpd' user='netadm' group='netadm'
+	    mode='0700' />
+</managed_paths>
+```
+
+### A per-instance data directory
+
+A database service with one instance per cluster would create each data
+directory and tell the daemon where it is through the environment.
+
+```
+<service name='database/exampledb' type='service' version='1'>
+	<managed_paths>
+		<directory path='/var/run/exampledb' mode='0755' />
+	</managed_paths>
+	<instance name='main' enabled='false'>
+		<managed_paths>
+			<directory path='%{config/datadir}' mode='0700'
+			    env='PGDATA' />
+		</managed_paths>
+	</instance>
+</service>
+```
 
 ## Design Considerations
 
@@ -256,16 +431,16 @@ support creating the directories. There could be several transient-style
 services where creating directories of the correct permissions is
 useful.
 
-The risk in doing so is gathering the associated method context where we
-did not before. To confine that risk to services which opt in, the method
-context is only gathered early when the instance has managed paths. A
-`:true` service with managed paths and an invalid method context (for
-example, a user that does not exist) is placed in maintenance, whereas
-that context was not examined before. Conversely, a `:true` service
-without managed paths keeps its current behaviour, and no name service
-lookups are added to its start path, which is important for services that
-run early in boot. Stop methods are unchanged, so a broken context cannot
-prevent a service from stopping.
+The risk in doing this is that we now gather the associated method context
+early when we didn't before. To keep that risk to services which opt in, the
+method context is only gathered early when the instance has managed paths. A
+`:true` service with managed paths and an invalid method context (e.g. a user
+that does not exist) will now end up in maintenance, where it would have
+succeeded before. In particular, a service without managed paths keeps the
+current behavior and, importantly, it doesn't do name service lookups in its
+start path, which is important for services that run early in boot. Stop
+methods are unchanged, so a broken context won't prevent a service from
+stopping.
 
 ### Environment Variables
 
@@ -303,14 +478,14 @@ it makes more semantic sense to start from the existing method. This
 would allow certain things like the `PATH` or other directory based
 environment variables to be updated based on per-instance values.
 
-These different ideas lead to the following behavior. Multiple entries
-may name the same variable; each appends in processing order, separated
-by a `:`. Additions always append to, and never replace, the Method
-Context environment. Since the Method Context is always defined to
+These different ideas lead to the following behavior. Multiple entries may
+specify the same variable and each appends in the order they're processed,
+separated by a `:`. Additions always append to, and never replace, the
+Method Context environment. Since the Method Context is always defined to
 set the environment to a known state, it forms the base environment and
-managed paths amend it. That base includes the default method
-environment (`PATH=/usr/sbin:/usr/bin` and the variables derived from
-`/etc/default/init`), so exporting a directory into `PATH` extends the
+managed paths amend it. That base includes the default method environment
+(`PATH=/usr/sbin:/usr/bin` and the variables that come from
+`/etc/default/init`), so exporting a directory into `PATH` will extend the
 default path rather than replacing it.
 
 ### Existing Directories: Ownership and Permissions
@@ -436,15 +611,26 @@ the expanded path must be absolute and may not contain `.` or `..`,
 symbolic links are refused and cleaning doesn't follow symbolic links. A
 mount point inside a directory being emptied causes the removal to fail
 and the service to enter maintenance, rather than the mounted filesystem
-being cleaned.
+being cleaned. Entries that were encountered before the mount point will
+already have been removed by then.
 
-Furthermore, a directory is only emptied when it already existed. The
-directory is rescanned until a pass finds nothing left to remove, with
-the number of passes bounded so that a concurrent writer cannot block the
-restarter indefinitely. Races with concurrent creation, including a
-subdirectory gaining new content between being emptied and removed, fall
-under best effort rules rather than failing the start. Hard removal
-failures put the service in maintenance.
+The root of a ZFS dataset can be emptied, and its snapshots are not
+affected, as long as the dataset's `snapdir` property has its default
+value of `hidden`. With `snapdir=visible` the `.zfs` directory appears
+in the listing and cannot be removed, so emptying fails in the same way
+as for a mount point and the service enters maintenance.
+
+A service level entry with `empty` set and no `%i` in its path will be
+emptied whenever any instance of the service starts, which is rarely
+what is wanted for a service with more than one instance.
+
+Directories that a package delivers should remain packaged and not
+use the `managed_paths` functionality.
+
+Furthermore, a directory is only emptied when it already existed. To
+deal with things still being written to the directory while it is being
+removed we make several passes across it as long as something was
+removed, with a limit so we won't just scan indefinitely.
 
 ### Other Security Considerations
 
@@ -463,17 +649,19 @@ do to prevent something malicious from happening. Even if we take care
 of creating our directories, there's nothing that stops something else
 from manipulating those.
 
-Symbolic links are not permitted at any component of a managed path.
-The component walk opens each component with `O_NOFOLLOW`, so a
-pre-existing symbolic link anywhere in the path, including the final
-component, causes the start to fail and the service to enter
-maintenance. This is stricter than what a start method running
-`mkdir -p` would do, but it removes the ability to redirect the
-privileged chown, chmod, and cleaning operations by substituting a link.
-The standard locations that these paths pass through on illumos systems
-(`/var/run`, `/etc/svc/volatile`, and so on) are real directories or
-mount points rather than symbolic links, so the restriction is not
-expected to be a problem in practice.
+Symbolic links are not permitted at any component of a managed path. Each
+component is opened with `O_NOFOLLOW` so that a symbolic link
+anywhere in the path make the start method fail and puts the service into
+maintenance. This is stricter than what a start method running `mkdir -p`
+would do, but it removes the ability to redirect the privileged chown,
+chmod, and cleaning operations with a link.
+
+A managed path should not be placed below a directory that other users
+can write to, such as `/tmp`. Any existing final directory is deliberately
+adopted, even if the ownership is wrong. A directory created by another
+user would be taken over along with the contents, unless `empty` is set.
+whoever owns it, so a directory that another user created there first
+This behavior is necessary for the upgrade case described earlier.
 
 ## Resolved Questions
 
@@ -482,15 +670,51 @@ open:
 
 1. Recursive chowning of a directory's contents is not part of the
 initial implementation. See the `Existing Directories: Ownership and
-Permissions` section for the reasoning, and for the compatible path to
-adding it later as an opt-in attribute.
+Permissions` section for the rationale.
 
 2. No prefix denylist is applied when creating or cleaning directories.
-The structural safeguards that apply instead are described in the
-`Cleaning Directories` section.
+Such a list could never be complete. Refer to `Cleaning Directories` for
+details on the safeguards that will be used.
 
-3. Symbolic links are refused at every component of a managed path. See
+3. Symbolic links are not allowed at any component of a managed path. See
 the `Other Security Considerations` section.
+
+4. An empty `env` value will be rejected, so that there is only one way
+to say that nothing is exported.
+
+5. Changes to the ownership or permissions of an existing directory will
+be logged to both the service's log and the restarter's log.
+
+6. The property group will be modifiable with
+`solaris.smf.modify.framework`. See `Repository Representation`.
+
+7. Entries will be stored as numbered properties in one property group,
+and an instance will add to, and not override, the service's entries.
+See `Repository Representation` and `Alternatives Considered`.
+
+8. The user and group are not checked for permission to remove the
+contents of a directory that is being emptied. Removing files left
+behind by a different user is one of the reasons for the feature.
+
+9. If any token can't be expanded, this is treated as a configuration error
+which leaves the instance in maintenance.
+
+## Future Work
+
+* The logic could move into `librestart` so that `inetd` and other
+  delegated restarters can adopt it. What emptying should mean for a
+  service that is started once per connection needs be determined,
+  however.
+* A `chown_contents` attribute, as described in `Existing Directories:
+  Ownership and Permissions`.
+* Managing files as well as directories.
+* A way for an instance to replace or remove a service level entry.
+
+## Stability
+
+The `managed_paths` and `directory` elements, their attributes and the
+behavior described here will be committed interfaces, documented in
+`smf_method(7)`.
 
 ## Documentation
 
@@ -504,7 +728,9 @@ template so that `svccfg describe` can explain it.
 
 ## Testing
 
-A test suite in util-tests exercises the manifest path end to end.
+A new unit test will cover the mechanical parts of this, for example
+import, export and upgrade and how groups are merged and conflicts are
+resolved.
 
 The runtime behavior in `svc.startd` requires a live system and is
 verified manually.
